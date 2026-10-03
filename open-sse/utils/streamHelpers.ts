@@ -335,8 +335,8 @@ function hasGeminiCandidateStreamValue(parsed: Record<string, unknown>): boolean
 // Issue #7285: an OpenAI-shape SSE stream that closes without ever emitting a
 // chunk carrying `finish_reason` (and without a `data: [DONE]` sentinel) is a
 // truncated response — combo failover needs to detect that shape independently
-// of `hasOpenAICompatibleStreamValue()` (which only looks for *content*, not
-// the terminal marker). Kept alongside the other shape-detection helpers so
+// of `hasOpenAICompatibleStreamValue()` (which only looks for stream values,
+// not the terminal marker). Kept alongside the other shape-detection helpers so
 // callers can distinguish "OpenAI-shape chunk seen" from "OpenAI-shape stream
 // reached its terminal marker".
 export function isOpenAIChoicesPayload(parsed: Record<string, unknown>): boolean {
