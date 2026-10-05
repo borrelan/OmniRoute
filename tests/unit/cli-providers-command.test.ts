@@ -214,3 +214,54 @@ test("providers sync-models uses the loopback machine token and returns persiste
     else process.env.OMNIROUTE_CLI_TOKEN = originalToken;
   }
 });
+
+test("providers sync-models discovers the unique connection from its upstream base URL", async () => {
+  const requests: Array<{ url: string; method: string }> = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    requests.push({ url, method: String(init?.method || "GET") });
+    if (url.endsWith("/api/providers?limit=5000")) {
+      return Response.json({
+        connections: [
+          {
+            id: "remote-connection",
+            provider: "openai-compatible-chat-remote",
+            name: "Remote",
+            providerSpecificData: { baseUrl: "https://example.invalid/v1" },
+          },
+          {
+            id: "local-connection",
+            provider: "openai-compatible-chat-local",
+            name: "Local vLLM",
+            providerSpecificData: { baseUrl: "http://localhost:8001/v1/" },
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/api/providers/local-connection/sync-models?quiet=1")) {
+      return Response.json({ ok: true, syncedModels: 1 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const { runProviderSyncModelsCommand } =
+      await import("../../bin/cli/commands/provider-crud.mjs");
+    const exitCode = await runProviderSyncModelsCommand(undefined, {
+      baseUrl: "http://127.0.0.1:20128",
+      upstreamBaseUrl: "http://127.0.0.1:8001/v1",
+      json: true,
+    });
+
+    assert.equal(exitCode, 0);
+    assert.deepEqual(
+      requests.map(({ url, method }) => [new URL(url).pathname + new URL(url).search, method]),
+      [
+        ["/api/providers?limit=5000", "GET"],
+        ["/api/providers/local-connection/sync-models?quiet=1", "POST"],
+      ]
+    );
+  } finally {
+    globalThis.fetch = ORIGINAL_FETCH;
+  }
+});

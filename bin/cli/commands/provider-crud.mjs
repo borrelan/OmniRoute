@@ -94,6 +94,49 @@ export function findConnectionFromResponse(body, selector) {
   return selectUnique(rows.filter((row) => String(row?.provider || "").toLowerCase() === needle));
 }
 
+function normalizeUpstreamBaseUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const parsed = new URL(raw);
+  if (parsed.hostname === "localhost" || parsed.hostname === "::1") {
+    parsed.hostname = "127.0.0.1";
+  }
+  parsed.hash = "";
+  parsed.search = "";
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  return parsed.toString().replace(/\/$/, "");
+}
+
+/** Select the one configured connection that owns an upstream model endpoint. */
+export function findConnectionByUpstreamBaseUrl(body, upstreamBaseUrl) {
+  const rows = Array.isArray(body?.connections)
+    ? body.connections
+    : Array.isArray(body?.providers)
+      ? body.providers
+      : Array.isArray(body)
+        ? body
+        : [];
+  const expected = normalizeUpstreamBaseUrl(upstreamBaseUrl);
+  if (!expected) return null;
+
+  const matches = rows.filter((row) => {
+    const providerData = row?.providerSpecificData;
+    const candidate =
+      providerData && typeof providerData === "object"
+        ? (providerData.baseUrl ?? row?.baseUrl)
+        : row?.baseUrl;
+    try {
+      return normalizeUpstreamBaseUrl(candidate) === expected;
+    } catch {
+      return false;
+    }
+  });
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+  const candidates = matches.map((row) => String(row?.id || "<missing-id>")).join(", ");
+  throw new Error(`Upstream base URL '${upstreamBaseUrl}' is ambiguous: ${candidates}`);
+}
+
 /** Build the API body without accepting management auth as a provider secret. */
 export function buildProviderPayload(provider, opts = {}, credential) {
   const body = {
@@ -197,15 +240,21 @@ async function resolveRemoteConnection(selector, opts) {
   if (!response.ok) {
     throw new Error(await readApiError(response));
   }
-  const connection = findConnectionFromResponse(await response.json(), selector);
-  if (!connection) throw new Error(`Provider connection not found: ${selector}`);
+  const body = await response.json();
+  const connection = selector
+    ? findConnectionFromResponse(body, selector)
+    : findConnectionByUpstreamBaseUrl(body, opts.upstreamBaseUrl);
+  if (!connection) {
+    const target = selector || opts.upstreamBaseUrl;
+    throw new Error(`Provider connection not found: ${target}`);
+  }
   return connection;
 }
 
 /** Synchronize one provider's model catalog through the authenticated server owner. */
 export async function runProviderSyncModelsCommand(selector, opts = {}) {
-  if (!selector) {
-    printError("Provider connection id, name, or provider is required.");
+  if (!selector && !opts.upstreamBaseUrl) {
+    printError("Provider connection selector or --upstream-base-url is required.");
     return 2;
   }
   try {
@@ -591,8 +640,12 @@ export async function runProviderAuthCommand(provider, opts = {}, cmd) {
 
 export function registerProviderCrud(providers) {
   providers
-    .command("sync-models <idOrName>")
+    .command("sync-models [idOrName]")
     .description("Discover and persist models for one provider connection")
+    .option(
+      "--upstream-base-url <url>",
+      "Discover the unique provider connection configured for this upstream endpoint"
+    )
     .option("--json", "Print machine-readable output")
     .action(async (idOrName, opts, cmd) => {
       const code = await runProviderSyncModelsCommand(idOrName, {
