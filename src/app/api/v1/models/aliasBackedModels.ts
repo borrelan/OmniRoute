@@ -20,6 +20,8 @@ export interface AliasBackedModel {
   modelId: string;
 }
 
+type CatalogModel = Record<string, unknown> & { id?: unknown };
+
 export function extractAliasBackedModels(
   aliases: Record<string, unknown> | null | undefined
 ): AliasBackedModel[] {
@@ -44,6 +46,70 @@ export function extractAliasBackedModels(
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     out.push({ providerKey, modelId });
+  }
+
+  return out;
+}
+
+/**
+ * Project concrete stored alias names into the public model catalog.
+ *
+ * Routing accepts model-alias keys directly, so discovery must advertise those
+ * same keys with the resolved target's limits and capabilities. Exact target ids
+ * win; the provider/root fallback covers prefix-only catalog projections.
+ */
+export function appendStoredAliasModels(
+  models: CatalogModel[],
+  aliases: Record<string, unknown> | null | undefined,
+  timestamp: number,
+  resolveProjectedTarget?: (
+    providerKey: string,
+    modelId: string,
+    models: CatalogModel[]
+  ) => CatalogModel | undefined
+): CatalogModel[] {
+  if (!aliases || typeof aliases !== "object") return models;
+
+  const out = [...models];
+  const ids = new Set(
+    out
+      .map((model) => (typeof model.id === "string" ? model.id : null))
+      .filter((id): id is string => Boolean(id))
+  );
+
+  for (const [alias, rawTarget] of Object.entries(aliases)) {
+    const normalizedAlias = alias.trim();
+    if (!normalizedAlias || /[*?\[\]{}]/.test(normalizedAlias) || ids.has(normalizedAlias)) {
+      continue;
+    }
+    if (typeof rawTarget !== "string") continue;
+
+    const target = rawTarget.trim();
+    const slash = target.indexOf("/");
+    if (slash <= 0 || slash === target.length - 1) continue;
+    const providerKey = target.slice(0, slash);
+    const modelId = target.slice(slash + 1);
+    const resolved =
+      out.find((model) => model.id === target) ||
+      resolveProjectedTarget?.(providerKey, modelId, out);
+    if (!resolved || typeof resolved.id !== "string") continue;
+
+    const {
+      id: targetId,
+      name: _targetName,
+      created: _targetCreated,
+      parent: _targetParent,
+      ...metadata
+    } = resolved;
+    out.push({
+      ...metadata,
+      id: normalizedAlias,
+      name: normalizedAlias,
+      created: timestamp,
+      root: modelId,
+      parent: targetId,
+    });
+    ids.add(normalizedAlias);
   }
 
   return out;

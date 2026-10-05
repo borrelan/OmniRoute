@@ -5,7 +5,7 @@ import { isComboNameAllowedForKey } from "@/shared/utils/apiKeyPolicy";
 import { getSettings } from "@/lib/db/settings";
 import { getUserDatabaseSettings } from "@/lib/db/databaseSettings";
 import { createLazyConnectionView } from "@/lib/db/providers/lazyConnectionView";
-import { extractAliasBackedModels } from "./aliasBackedModels";
+import { appendStoredAliasModels, extractAliasBackedModels } from "./aliasBackedModels";
 import {
   buildSyncedModelIdsByCanonicalProvider,
   shouldSuppressStaticModelForExclusiveListing,
@@ -1932,6 +1932,29 @@ async function buildUnifiedModelsResponseCore(
           });
         }
       }
+      models.splice(
+        0,
+        models.length,
+        ...appendStoredAliasModels(
+          models,
+          modelAliases,
+          timestamp,
+          (providerKey, modelId, rows) => {
+            const canonicalProviderId = resolveCanonicalProviderId(providerKey);
+            const projectedProviderId =
+              providerIdToPrefix[providerKey] ||
+              providerIdToPrefix[canonicalProviderId] ||
+              providerIdToAlias[canonicalProviderId] ||
+              providerKey;
+            const candidates = new Set([
+              `${projectedProviderId}/${modelId}`,
+              `${canonicalProviderId}/${modelId}`,
+              `${providerKey}/${modelId}`,
+            ]);
+            return rows.find((model) => typeof model.id === "string" && candidates.has(model.id));
+          }
+        )
+      );
     } catch (e) {
       console.log("Could not fetch model aliases");
     }
