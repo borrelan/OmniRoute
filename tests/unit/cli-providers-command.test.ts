@@ -155,3 +155,62 @@ test("providers validate fails encrypted API keys without storage key", async ()
     assert.equal(exitCode, 1);
   });
 });
+
+test("providers sync-models uses the loopback machine token and returns persisted discovery", async () => {
+  const originalToken = process.env.OMNIROUTE_CLI_TOKEN;
+  process.env.OMNIROUTE_CLI_TOKEN = "cli-machine-token-for-sync-test";
+  const requests: Array<{ url: string; method: string; headers: Headers }> = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    requests.push({
+      url,
+      method: String(init?.method || "GET"),
+      headers: new Headers(init?.headers),
+    });
+    if (url.endsWith("/api/providers?limit=5000")) {
+      return Response.json({
+        connections: [
+          {
+            id: "local-connection",
+            provider: "openai-compatible-chat-local",
+            name: "Local vLLM",
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/api/providers/local-connection/sync-models?quiet=1")) {
+      return Response.json({
+        ok: true,
+        provider: "openai-compatible-chat-local",
+        connectionId: "local-connection",
+        models: [{ id: "qwen38", inputTokenLimit: 250000 }],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const { runProviderSyncModelsCommand } =
+      await import("../../bin/cli/commands/provider-crud.mjs");
+    const exitCode = await runProviderSyncModelsCommand("Local vLLM", {
+      baseUrl: "http://127.0.0.1:20128",
+      json: true,
+    });
+
+    assert.equal(exitCode, 0);
+    assert.deepEqual(
+      requests.map(({ url, method }) => [new URL(url).pathname + new URL(url).search, method]),
+      [
+        ["/api/providers?limit=5000", "GET"],
+        ["/api/providers/local-connection/sync-models?quiet=1", "POST"],
+      ]
+    );
+    for (const request of requests) {
+      assert.equal(request.headers.get("x-omniroute-cli-token"), "cli-machine-token-for-sync-test");
+    }
+  } finally {
+    globalThis.fetch = ORIGINAL_FETCH;
+    if (originalToken === undefined) delete process.env.OMNIROUTE_CLI_TOKEN;
+    else process.env.OMNIROUTE_CLI_TOKEN = originalToken;
+  }
+});

@@ -39,6 +39,12 @@ export interface ReconcileResult {
   skippedManual: number;
 }
 
+interface DiscoveredContextModel {
+  id: string;
+  contextWindow?: number;
+  inputTokenLimit?: number;
+}
+
 /**
  * Pure reconcile: given the discovered windows and a set of injectable deps, decide
  * which auto overrides to write/remove. Deterministic and side-effect-free except
@@ -75,10 +81,7 @@ export function reconcileContextWindows(
 
 /** Flatten the per-provider discovery map into the reconcile input. */
 function toDiscoveredWindows(
-  byProvider: Record<
-    string,
-    Array<{ id: string; contextWindow?: number; inputTokenLimit?: number }>
-  >
+  byProvider: Record<string, DiscoveredContextModel[]>
 ): DiscoveredWindow[] {
   const out: DiscoveredWindow[] = [];
   for (const [provider, models] of Object.entries(byProvider)) {
@@ -93,11 +96,8 @@ function toDiscoveredWindows(
   return out;
 }
 
-/** Run the reconcile against the live DB (discovery → overrides). */
-export async function runContextWindowReconcile(): Promise<ReconcileResult> {
-  const byProvider = await getAllSyncedAvailableModels();
-  const discovered = toDiscoveredWindows(byProvider);
-  return reconcileContextWindows(discovered, {
+function liveReconcileDeps(): ReconcileDeps {
+  return {
     // Compare against the override-free catalog view. A persisted override must
     // never feed back into the comparison that (re)writes it, or the reconciler
     // oscillates (write → equal → remove → differ → write ...).
@@ -112,7 +112,22 @@ export async function runContextWindowReconcile(): Promise<ReconcileResult> {
     removeOverride: (provider, modelId) => {
       removeModelContextOverride(provider, modelId);
     },
-  });
+  };
+}
+
+/** Reconcile one provider's freshly persisted discovery before sync returns. */
+export function reconcileDiscoveredContextWindows(
+  provider: string,
+  models: DiscoveredContextModel[]
+): ReconcileResult {
+  return reconcileContextWindows(toDiscoveredWindows({ [provider]: models }), liveReconcileDeps());
+}
+
+/** Run the reconcile against the live DB (discovery → overrides). */
+export async function runContextWindowReconcile(): Promise<ReconcileResult> {
+  const byProvider = await getAllSyncedAvailableModels();
+  const discovered = toDiscoveredWindows(byProvider);
+  return reconcileContextWindows(discovered, liveReconcileDeps());
 }
 
 // --- Periodic job (mirrors modelsDevSync.startPeriodicSync) ---

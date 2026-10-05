@@ -202,6 +202,44 @@ async function resolveRemoteConnection(selector, opts) {
   return connection;
 }
 
+/** Synchronize one provider's model catalog through the authenticated server owner. */
+export async function runProviderSyncModelsCommand(selector, opts = {}) {
+  if (!selector) {
+    printError("Provider connection id, name, or provider is required.");
+    return 2;
+  }
+  try {
+    const connection = await resolveRemoteConnection(selector, opts);
+    const response = await apiFetch(
+      `/api/providers/${encodeURIComponent(connection.id)}/sync-models?quiet=1`,
+      {
+        ...targetOptions(opts),
+        method: "POST",
+        acceptNotOk: true,
+        retry: false,
+      }
+    );
+    if (!response.ok) {
+      printError(await readApiError(response));
+      return statusToExitCode(response.status);
+    }
+    const result = await response.json().catch(() => ({}));
+    if (opts.json) console.log(JSON.stringify(redactProviderResponse(result), null, 2));
+    else {
+      const count = Array.isArray(result?.models)
+        ? result.models.length
+        : Number(result?.syncedModels ?? result?.availableModelsCount ?? 0);
+      printSuccess(
+        `Synchronized ${count} model${count === 1 ? "" : "s"} for '${connection.name || connection.id}'.`
+      );
+    }
+    return 0;
+  } catch (error) {
+    printError(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
 async function readRemoteConnectionById(id, opts) {
   const response = await apiFetch(`/api/providers/${encodeURIComponent(id)}`, {
     ...targetOptions(opts),
@@ -552,6 +590,18 @@ export async function runProviderAuthCommand(provider, opts = {}, cmd) {
 }
 
 export function registerProviderCrud(providers) {
+  providers
+    .command("sync-models <idOrName>")
+    .description("Discover and persist models for one provider connection")
+    .option("--json", "Print machine-readable output")
+    .action(async (idOrName, opts, cmd) => {
+      const code = await runProviderSyncModelsCommand(idOrName, {
+        ...cmd.parent.optsWithGlobals(),
+        ...opts,
+      });
+      if (code !== 0) process.exit(code);
+    });
+
   providers
     .command("add <provider>")
     .description("Add an API-key provider connection through the active local/remote server")

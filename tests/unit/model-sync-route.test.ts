@@ -21,6 +21,7 @@ const modelsDb = await import("../../src/lib/db/models.ts");
 const callLogs = await import("../../src/lib/usage/callLogs.ts");
 const modelSyncRoute = await import("../../src/app/api/providers/[id]/sync-models/route.ts");
 const scheduler = await import("../../src/shared/services/modelSyncScheduler.ts");
+const authzHeaders = await import("../../src/server/authz/headers.ts");
 const originalFetch = globalThis.fetch;
 
 async function resetStorage() {
@@ -51,6 +52,45 @@ async function enableAuth() {
   process.env.INITIAL_PASSWORD = "bootstrap-password";
   await localDb.updateSettings({ requireLogin: true, password: "" });
 }
+
+function localCliSubjectHeaders() {
+  return {
+    [authzHeaders.AUTHZ_HEADER_AUTH_KIND]: "management_key",
+    [authzHeaders.AUTHZ_HEADER_AUTH_ID]: "cli",
+    [authzHeaders.AUTHZ_HEADER_AUTH_LABEL]: "local-cli-token",
+  };
+}
+
+test("model sync route accepts the trusted local CLI subject produced by authz", async () => {
+  await resetStorage();
+  await enableAuth();
+
+  const connection = await providersDb.createProviderConnection({
+    provider: "openrouter",
+    authType: "apikey",
+    name: "CLI",
+    displayName: "CLI model sync",
+    apiKey: "test-key",
+  });
+
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("__readiness_probe__")) return new Response(null, { status: 404 });
+    return Response.json({ models: [{ id: "cli-model", name: "CLI Model" }] });
+  };
+
+  const response = await modelSyncRoute.POST(
+    new Request(`http://localhost/api/providers/${connection.id}/sync-models`, {
+      method: "POST",
+      headers: localCliSubjectHeaders(),
+    }),
+    { params: { id: connection.id } }
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { ok?: boolean; provider?: string };
+  assert.equal(body.ok, true);
+  assert.equal(body.provider, "openrouter");
+});
 
 test("model sync route skips success log when fetched models do not change stored models", async () => {
   await resetStorage();

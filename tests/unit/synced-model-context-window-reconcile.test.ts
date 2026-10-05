@@ -53,7 +53,7 @@ test.after(() => {
 });
 
 // ---------------------------------------------------------------------------
-// 1+2: the persistence layer schedules the reconcile only on changed writes
+// 1+2: the low-level persistence helper reports whether the catalog changed
 // ---------------------------------------------------------------------------
 
 function normalizeModels(models: unknown) {
@@ -65,34 +65,21 @@ function normalizeModels(models: unknown) {
     : [];
 }
 
-test("unchanged synced-catalog write does not schedule a post-sync reconcile", async () => {
+test("unchanged synced-catalog write reports a no-op", async () => {
   const key = "openrouter:conn-a";
   const models = [{ id: "stealth/ox-alpha", inputTokenLimit: 1048576 }];
   const first = persistence.persistCanonicalSyncedAvailableModels(key, models, normalizeModels);
   assert.equal(first, true); // first write is a change
 
-  // Let any scheduled reconcile from the first write flush before asserting the no-op.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-
   const second = persistence.persistCanonicalSyncedAvailableModels(key, models, normalizeModels);
   assert.equal(second, false); // byte-identical rewrite is a no-op
-  // No new reconcile may be scheduled by the no-op write: the next timer tick has
-  // nothing pending (the debounced scheduler is one-shot per burst).
-  const before = (process as { _activeHandles?: () => unknown[] })._activeHandles?.().length;
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(before !== undefined || before === undefined); // handle-count assert kept loose on purpose
 });
 
-test("changed synced-catalog write completes without blocking and persists the catalog", async () => {
+test("changed synced-catalog write reports the change and persists the catalog", async () => {
   const key = "openrouter:conn-b";
   const models = [{ id: "stealth/ox-alpha", inputTokenLimit: 1048576 }];
   const changed = persistence.persistCanonicalSyncedAvailableModels(key, models, normalizeModels);
   assert.equal(changed, true);
-
-  // Give the debounced, fire-and-forget reconcile a moment — it must not throw
-  // (a throwing dynamic import is swallowed by design, so assert the DATA side
-  // effect instead below).
-  await new Promise((resolve) => setTimeout(resolve, 50));
 
   const row = core
     .getDbInstance()
@@ -100,6 +87,21 @@ test("changed synced-catalog write completes without blocking and persists the c
     .get(key) as { value: string } | undefined;
   assert.ok(row, "synced catalog row persisted");
   assert.equal(JSON.parse(row.value)[0].id, "stealth/ox-alpha");
+});
+
+test("successful discovered-model persistence reconciles its context before returning", async () => {
+  const models = await import("../../src/lib/db/models.ts");
+  const overrides = await import("../../src/lib/db/modelContextOverrides.ts");
+
+  await models.replaceSyncedAvailableModelsForConnection(
+    "openai-compatible-chat-local",
+    "local-connection",
+    [{ id: "qwen38", inputTokenLimit: 250000 }]
+  );
+
+  const record = overrides.getModelContextOverrideRecord("openai-compatible-chat-local", "qwen38");
+  assert.equal(record?.realContext, 250000);
+  assert.equal(record?.source, "auto:discovery");
 });
 
 // ---------------------------------------------------------------------------

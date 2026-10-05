@@ -14,6 +14,7 @@ import {
 } from "@/lib/providerModels/managedModelImport";
 import { saveCallLog } from "@/lib/usage/callLogs";
 import { isAuthenticated } from "@/shared/utils/apiAuth";
+import { readSubjectFromHeaders } from "@/server/authz/assertAuth";
 import {
   buildModelSyncInternalHeaders,
   fetchModelSyncInternal,
@@ -172,6 +173,11 @@ function getModelSyncChannelLabel(connection: unknown) {
     (toNonEmptyString(record.id) ? `connection:${String(record.id).slice(0, 8)}` : null) ||
     "unknown"
   );
+}
+
+function isAuthenticatedLocalCli(request: Request): boolean {
+  const subject = readSubjectFromHeaders(request.headers);
+  return subject.kind === "management_key" && subject.label === "local-cli-token";
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +423,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   let channelLabel: string | null = null;
 
   try {
-    if (!(await isAuthenticated(request)) && !isModelSyncInternalRequest(request)) {
+    if (
+      !(await isAuthenticated(request)) &&
+      !isAuthenticatedLocalCli(request) &&
+      !isModelSyncInternalRequest(request)
+    ) {
       return NextResponse.json(
         { error: { message: "Authentication required", type: "invalid_api_key" } },
         { status: 401 }

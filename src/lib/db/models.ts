@@ -573,7 +573,18 @@ export async function replaceSyncedAvailableModelsForConnection(
 ): Promise<SyncedAvailableModel[]> {
   const key = `${providerId}:${connectionId}`;
   const normalizedModels = normalizeSyncedAvailableModels(models, providerId);
-  persistCanonicalSyncedAvailableModels(key, normalizedModels, normalizeSyncedAvailableModels);
+  const changed = persistCanonicalSyncedAvailableModels(
+    key,
+    normalizedModels,
+    normalizeSyncedAvailableModels
+  );
+  if (changed) {
+    // Keep the persistence owner authoritative: a successful discovery write
+    // does not return until the request-time context contract sees the same
+    // per-model window. Dynamic import avoids the resolver -> DB import cycle.
+    const { reconcileDiscoveredContextWindows } = await import("../contextWindowResolver");
+    reconcileDiscoveredContextWindows(providerId, normalizedModels);
+  }
   notifyQuotaCombosForProvider(providerId);
   // #12849: stamp the sync time on every successful sync — even a re-sync that
   // returns an unchanged list proves the catalog is still current, so staleness
