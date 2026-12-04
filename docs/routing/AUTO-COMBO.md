@@ -322,6 +322,27 @@ OmniRoute's combo engine supports **19 routing strategies** (declared in `src/sh
 For strict rotation use `round-robin`; equal weights on `weighted` give statistical — not
 strict — balance.
 
+### Session affinity across nested pools
+
+With `nestedComboMode: "execute"`, session stickiness preserves the selected child route
+as well as the account chosen inside that child. A `priority` pool can therefore try local
+inference first for a new task, overflow to a cloud pool when local is unavailable or full,
+and keep that task on cloud when local capacity returns. A separate task still follows the
+configured priority order.
+
+The HTTP gateway supplies stable client/input affinity separately from its fingerprint
+that includes system prompts and tools, so loading skills does not itself reset the
+task binding. Internal callers may supply an explicit `relayOptions.sessionId`; absent
+an identity, the dispatcher uses the first user message. Bindings are scoped to each
+combo. An explicit client identity also survives message-history replacement. They share the
+existing bounded, 15-minute sliding-TTL stickiness store. Account health, quota,
+compatibility and concurrency checks still run inside the selected child; a failed child
+can fall through to another configured route and rebind after a successful dispatch.
+Setting `disableSessionStickiness: true` disables this task affinity at that combo.
+Streaming round-robin requests retain their concurrency slot through body completion,
+reader failure, client cancellation or abort, so a response that has only emitted its
+headers does not make a busy local model appear free to new tasks.
+
 ### Agentic pipeline mode
 
 A two-step `pipeline` combo can opt into planner/executor routing with

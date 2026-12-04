@@ -222,6 +222,25 @@ Related mechanisms remain separate:
 
 ---
 
+### Local inference cooldown opt-out
+
+For an operator-managed connection with `providerSpecificData.disableCooling: true`
+and a `providerSpecificData.baseUrl` recognized by `isLocalProvider()`, request-path
+failures do not create temporary connection cooldowns, model lockouts, provider
+breaker failures, or combo provider-cooldown entries. Upstream retry hints also do
+not drain the local limiter's reservoir for future requests. Direct and combo
+requests still surface failures and retain their existing bounded retries and
+same-request connection exclusions; configured concurrency and request-queue
+limits remain in force.
+
+This extension requires both the stored boolean flag and the local endpoint.
+A public cloud endpoint does not gain the extended model/provider opt-out merely
+by setting the flag. Existing terminal authentication, ban and depleted-credit
+policies remain authoritative. Diagnostic errors are still retained. The flag
+is not a reset operation and does not erase previously stored cooldowns or
+breaker state. Source changes require the ordinary reviewed release adoption;
+changing connection configuration alone does not update an older running build.
+
 ## 3. Model Lockout
 
 **Scope:** provider + connection + model triple.

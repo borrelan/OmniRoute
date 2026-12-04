@@ -1,4 +1,5 @@
 /** Round-robin combo dispatcher. Lift-as-is from combo.ts. @internal */
+import { isLocalCoolingDisabled } from "../../config/providerRegistry.ts";
 import {
   checkFallbackError,
   decayModelFailureCount,
@@ -31,10 +32,13 @@ import {
 import { getHiddenModelsByProvider } from "@/models";
 import * as semaphore from "../rateLimitSemaphore.ts";
 import { getCircuitBreaker } from "../../../src/shared/utils/circuitBreaker";
+import { wrapResponseWithOAuthSessionRelease } from "../oauthSessionOccupancy.ts";
+import { readConnectionForCooldownGate } from "./executeTargetGates.ts";
 import { parseModel } from "../model.ts";
 import {
   applySessionStickiness,
   normalizeStickinessMessages,
+  resolveTaskSessionId,
   recordStickyBinding,
   clearStickyBindingsForCombo,
   resolveDisableSessionStickiness,
@@ -385,7 +389,8 @@ export async function handleRoundRobinCombo({
         // #7270: normalize both wire shapes (.messages / Responses-API .input) so RR
         // stickiness engages on the /v1/responses surface, not just Chat Completions.
         normalizeStickinessMessages(body as { messages?: unknown; input?: unknown }),
-        combo.name
+        combo.name,
+        resolveTaskSessionId(relayOptions)
       );
   const rrAffinity = applyPromptCacheAffinity(
     filteredTargets,
@@ -613,6 +618,19 @@ export async function handleRoundRobinCombo({
         }
         throw err;
       }
+
+      // A streamed response owns the slot until its body terminates, rather than
+      // freeing capacity when the upstream has only returned its headers.
+      let bodyOwnsRelease = false;
+      let released = false;
+      const releaseSlot = () => {
+        if (released) return;
+        released = true;
+        signal?.removeEventListener("abort", releaseSlot);
+        release();
+      };
+      signal?.addEventListener("abort", releaseSlot, { once: true });
+      if (signal?.aborted) releaseSlot();
 
       // Retry loop within this model
       try {
@@ -854,6 +872,11 @@ export async function handleRoundRobinCombo({
               });
             }
             // Clone is consumed by quality check; original stays unlocked.
+            if (clientRequestedStream && result.body) {
+              const heldResponse = wrapResponseWithOAuthSessionRelease(result, releaseSlot);
+              bodyOwnsRelease = true;
+              return heldResponse;
+            }
             return result;
           }
 
@@ -1029,8 +1052,16 @@ export async function handleRoundRobinCombo({
             );
           }
 
+          const selectedConnection = targetWithConnection.connectionId
+            ? await readConnectionForCooldownGate(targetWithConnection.connectionId, true)
+            : null;
+          const localNoCooling =
+            selectedConnection?.provider === provider &&
+            isLocalCoolingDisabled(selectedConnection.providerSpecificData);
+
           // Transient errors → mark in semaphore so round-robin stops stampeding this target.
           if (
+            !localNoCooling &&
             !isStreamReadinessFailure &&
             !isTokenLimitBreach &&
             !scopedFailure &&
@@ -1113,6 +1144,7 @@ export async function handleRoundRobinCombo({
           });
 
           if (
+            !localNoCooling &&
             resilienceSettings.providerCooldown.enabled &&
             provider &&
             provider !== "unknown" &&
@@ -1156,8 +1188,7 @@ export async function handleRoundRobinCombo({
           break;
         }
       } finally {
-        // ALWAYS release semaphore slot
-        release();
+        if (!bodyOwnsRelease) releaseSlot();
       }
     }
   } catch (err) {

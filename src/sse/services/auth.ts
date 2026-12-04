@@ -88,7 +88,10 @@ import {
 import { isSharedWalletCredits402 } from "@omniroute/open-sse/services/accountFallback/sharedWalletCredits.ts";
 import { isOpencodeFreeTierRefusalForProvider } from "@omniroute/open-sse/executors/opencodeGeoBlock.ts";
 import { isOpencodeFreeTierSkipped } from "@omniroute/open-sse/services/opencodeFreeTierSkip.ts";
-import { isLocalProvider } from "@omniroute/open-sse/config/providerRegistry.ts";
+import {
+  isLocalProvider,
+  isLocalCoolingDisabled,
+} from "@omniroute/open-sse/config/providerRegistry.ts";
 import { COOLDOWN_MS, RateLimitReason } from "@omniroute/open-sse/config/constants.ts";
 import * as oauthAuthBackoff from "./oauthAuthFailureBackoff.ts";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/errorSanitization.ts";
@@ -2846,14 +2849,41 @@ export async function markAccountUnavailable(
     // connection, so getProviderCredentials keeps selecting it. Terminal states
     // (banned/expired/credits_exhausted) are unaffected — they are resolved below
     // via resolveTerminalConnectionStatus() and still take the connection out.
-    // NOTE: this first cut scopes the opt-out to the CONNECTION-level cooldown only;
-    // per-model lockout branches (per-model quota 403/404, codex scope) are left
-    // as-is — extending disableCooling to model lockout is a follow-up.
     const disableCooling = connProviderSpecificData.disableCooling === true;
     const claudeQuotaScope = readClaudeScope({ connectionId, provider, status, errorText, model });
     const isModelScopedClaudeQuota = claudeQuotaScope.scope === "model";
     const isPerModelQuotaProvider =
       hasPerModelQuota(provider, model, connectionPassthroughModels) || isModelScopedClaudeQuota;
+    // One exit before the model/connection writers. Keep diagnostic evidence and
+    // same-request fallback, but never leave temporary routing state for this local opt-out.
+    // Use the existing terminal classifier so bans, invalid credentials and exhausted
+    // credits still follow the unchanged terminal persistence path below.
+    // Undefined means the legacy path has not classified terminal state yet.
+    // Retain a local decision so stateful auth soft-strikes run only once.
+    const localTerminalStatus = isLocalCoolingDisabled(connProviderSpecificData)
+      ? resolveTerminalConnectionStatus(
+          status,
+          fallbackResult,
+          classifyProviderError(status, errorText, provider),
+          provider,
+          isPerModelQuotaProvider,
+          errorText,
+          connectionId
+        )
+      : undefined;
+    if (localTerminalStatus === null) {
+      await updateProviderConnection(connectionId, {
+        lastError:
+          sanitizeErrorMessage(describeUpstreamFailure(errorText)) || "Provider request failed",
+        lastErrorType: fallbackResult.reason || null,
+        errorCode: status,
+        lastErrorAt: new Date().toISOString(),
+        rateLimitedUntil: null,
+        backoffLevel: 0,
+      });
+      return { shouldFallback: fallbackResult.shouldFallback, cooldownMs: 0 };
+    }
+
     // #10334 — connection-scope branch: the matched provider rule declared scope
     // "connection" for account-wide quota exhaustion (agentrouter "额度不足";
     // exclusive in practice — no opencode-family rule matches 403 today).
@@ -3206,15 +3236,18 @@ export async function markAccountUnavailable(
       return { shouldFallback: true, cooldownMs: lockout.cooldownMs };
     }
 
-    let terminalStatus = resolveTerminalConnectionStatus(
-      status,
-      result as { permanent?: boolean; creditsExhausted?: boolean; ambiguousAuth?: boolean },
-      providerErrorType,
-      provider,
-      isPerModelQuotaProvider,
-      errorText,
-      connectionId
-    );
+    let terminalStatus =
+      localTerminalStatus === undefined
+        ? resolveTerminalConnectionStatus(
+            status,
+            result as { permanent?: boolean; creditsExhausted?: boolean; ambiguousAuth?: boolean },
+            providerErrorType,
+            provider,
+            isPerModelQuotaProvider,
+            errorText,
+            connectionId
+          )
+        : localTerminalStatus;
     // A still-valid access token after a successful refresh is not "expired".
     // A follow-up 401 (timeout, hop, race) must cooldown, not park the account.
     const tokenExpiryMs = Date.parse(String(conn?.tokenExpiresAt || conn?.expiresAt || ""));

@@ -1,3 +1,5 @@
+import { isLocalCoolingDisabled } from "../config/providerRegistry.ts";
+import { resolveTerminalConnectionStatus } from "../../src/sse/services/authTerminalStatus.ts";
 import {
   extractRequestToolMetadata,
   resolveResponseToolNameMap,
@@ -383,6 +385,7 @@ import {
   markBlocked as markAccountSemaphoreBlocked,
 } from "../services/accountSemaphore.ts";
 import {
+  hasPerModelQuota,
   lockModel,
   lockModelIfPerModelQuota,
   recordCoreOwnedAntigravityQuotaState,
@@ -3848,6 +3851,35 @@ async function handleChatCoreInner({
     }
     const persistentMessage = projectRetainedProviderFailureMessage(message, videoBridgeObserved);
     const errorConnectionId = getCurrentConnectionId() || connectionId;
+    const connectionPassthroughModels = credentials?.providerSpecificData?.passthroughModels;
+    const perModelQuota = hasPerModelQuota(
+      provider,
+      targetModel,
+      typeof connectionPassthroughModels === "boolean" ? connectionPassthroughModels : undefined
+    );
+    // The lower-level classifier also writes model/connection routing state before
+    // auth's exhaustion handler. Honor the same stored local opt-out here; retain
+    // the real request error and terminal authentication/credit classifications.
+    if (
+      errorConnectionId &&
+      isLocalCoolingDisabled(credentials?.providerSpecificData) &&
+      !resolveTerminalConnectionStatus(
+        statusCode,
+        {},
+        errorType,
+        provider,
+        perModelQuota,
+        message,
+        errorConnectionId
+      )
+    ) {
+      await updateProviderConnection(errorConnectionId, {
+        lastErrorType: errorType,
+        lastError: persistentMessage,
+        errorCode: statusCode,
+      });
+      return;
+    }
     if (errorConnectionId && errorType) {
       try {
         if (errorType === PROVIDER_ERROR_TYPES.FORBIDDEN) {
@@ -4129,17 +4161,19 @@ async function handleChatCoreInner({
       } catch {}
     }
 
-    if (headers) {
-      updateFromHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
-    }
-    if (errorConnectionId && upstreamErrorBody !== null && upstreamErrorBody !== undefined) {
-      updateFromResponseBody(
-        provider,
-        errorConnectionId,
-        upstreamErrorBody,
-        statusCode,
-        targetModel
-      );
+    if (!isLocalCoolingDisabled(credentials?.providerSpecificData)) {
+      if (headers) {
+        updateFromHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
+      }
+      if (errorConnectionId && upstreamErrorBody !== null && upstreamErrorBody !== undefined) {
+        updateFromResponseBody(
+          provider,
+          errorConnectionId,
+          upstreamErrorBody,
+          statusCode,
+          targetModel
+        );
+      }
     }
   };
 
@@ -4280,13 +4314,15 @@ async function handleChatCoreInner({
         stage: "provider_response_started",
       });
       // Update rate limiter from response headers (learn limits dynamically)
-      updateFromHeaders(
-        provider,
-        responseConnectionId,
-        providerResponse.headers,
-        providerResponse.status,
-        model
-      );
+      if (!isLocalCoolingDisabled(credentials?.providerSpecificData)) {
+        updateFromHeaders(
+          provider,
+          responseConnectionId,
+          providerResponse.headers,
+          providerResponse.status,
+          model
+        );
+      }
 
       // Store rate-limit headers for quota saturation signals
       try {

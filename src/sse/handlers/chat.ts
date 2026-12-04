@@ -61,7 +61,10 @@ import {
   getModelTargetFormat,
   PROVIDER_ID_TO_ALIAS,
 } from "@omniroute/open-sse/config/providerModels.ts";
-import { getPassthroughProviders } from "@omniroute/open-sse/config/providerRegistry.ts";
+import {
+  getPassthroughProviders,
+  isLocalCoolingDisabled,
+} from "@omniroute/open-sse/config/providerRegistry.ts";
 import * as log from "../utils/logger";
 import { checkAndRefreshToken } from "../services/tokenRefresh";
 import { createHookContext, runHooks, initPreRequestRegistry } from "@/lib/middleware/registry";
@@ -689,7 +692,8 @@ async function handleChatImplementation(
   // T04: client-provided external session header has priority over generated fingerprint.
   const externalSessionId = extractExternalSessionId(request.headers);
   const sessionId = externalSessionId || generateStableSessionId(body);
-  const sessionAffinityKey = extractSessionAffinityKey(body, request.headers) || sessionId;
+  const clientAffinityKey = extractSessionAffinityKey(body, request.headers);
+  const sessionAffinityKey = clientAffinityKey || sessionId;
   const requestedConnectionId = request.headers.get("x-omniroute-connection")?.trim() || null;
   if (sessionId) {
     touchSession(sessionId);
@@ -1136,6 +1140,12 @@ async function handleChatImplementation(
     const perRequestAutoControls = resolveRequestAutoControls(request.headers);
     const relayOptions = {
       sessionId,
+      // The account-affinity extractor's input hash can include a leading
+      // Responses developer message. Let the sticky owner hash the first user
+      // instead; only an explicit client key outranks that fallback.
+      sessionAffinityKey:
+        externalSessionId ||
+        (clientAffinityKey?.startsWith("input:sha256:") ? null : clientAffinityKey),
       ...(combo.strategy === "context-relay" ? { config: relayConfig } : {}),
       ...(bypassProviderQuotaPolicy ? { bypassProviderQuotaPolicy: true } : {}),
       ...perRequestAutoControls,
@@ -1998,7 +2008,10 @@ async function handleSingleModelChat(
       try {
         execution = await dispatchChatWithAffinityEviction(
           {
-            bypassCircuitBreaker: forceLiveComboTest || hasForcedConnection,
+            bypassCircuitBreaker:
+              forceLiveComboTest ||
+              hasForcedConnection ||
+              isLocalCoolingDisabled(credentials.providerSpecificData),
             breaker,
             body: requestBody,
             provider,
@@ -2419,7 +2432,11 @@ async function handleSingleModelChat(
             ? "quota_exhausted"
             : classify429FromError({ status: result.status, message: errorStr })
           : undefined;
-      if (result.status === 429 && isDailyQuotaExhausted(errorStr)) {
+      if (
+        !isLocalCoolingDisabled(credentials.providerSpecificData) &&
+        result.status === 429 &&
+        isDailyQuotaExhausted(errorStr)
+      ) {
         // Parse which model is quota-limited
         const match = errorStr.match(/today's quota for model ([^,]+)/);
         const limitedModel = match ? match[1].trim() : model;
@@ -2573,6 +2590,7 @@ async function handleSingleModelChat(
       // T-PROBE: a probe failure must not degrade the provider-wide circuit
       // breaker for real traffic (#9817).
       if (
+        !isLocalCoolingDisabled(credentials.providerSpecificData) &&
         !(await shouldIsolateProbeFailures()) &&
         classifyProviderBreakerResult(result, isCombo, forceLiveComboTest) === "failure"
       ) {

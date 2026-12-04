@@ -8,10 +8,10 @@
  *
  * Design
  * ──────
- * • Hash key: SHA-256 of the FIRST user message, namespaced by Combo identity
- *   at production call sites → first 16 hex chars.
- *   Using only the first message gives a stable key that does not change as
- *   the conversation grows, yet still identifies the conversation reliably.
+ * • Hash key: SHA-256 of the explicit relay session ID when available, otherwise
+ *   the FIRST user message, namespaced by Combo identity → first 16 hex chars.
+ *   Explicit identity survives history replacement; first-message fallback
+ *   preserves clients that do not supply a session ID.
  * • Headroom gate: before reusing the sticky connection we re-check that its
  *   headroom (= 1 − max(util_5h, util_7d)) is above STICKINESS_HEADROOM_THRESHOLD
  *   (0.15). Below this threshold the connection is considered saturated and the
@@ -53,7 +53,7 @@
 
 import { createHash } from "node:crypto";
 import { computeHeadroom, type HeadroomSaturation } from "./headroomRanking.ts";
-import type { ResolvedComboTarget } from "./types.ts";
+import type { ComboRelayOptions, ResolvedComboTarget, ResolvedComboUnit } from "./types.ts";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -73,8 +73,11 @@ const MAX_ENTRIES = 500;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+type StickyTarget =
+  { kind: "connection"; connectionId: string } | { kind: "runtime-unit"; executionKey: string };
+
 interface StickyEntry {
-  connectionId: string;
+  target: StickyTarget;
   createdAt: number;
   lastUsedAt: number;
   /** Combo identity that owns this binding (matches `scopeMessageHash` namespace). */
@@ -85,9 +88,7 @@ interface StickyEntry {
  * Injectable saturation fetcher seam (for unit tests).
  * Returns HeadroomSaturation or undefined when unknown.
  */
-export type SaturationFetcher = (
-  connectionId: string
-) => Promise<HeadroomSaturation | undefined>;
+export type SaturationFetcher = (connectionId: string) => Promise<HeadroomSaturation | undefined>;
 
 // ─── Saturation fetcher seam ─────────────────────────────────────────────────
 
@@ -187,9 +188,7 @@ export type QuotaExhaustionChecker = (connectionId: string) => boolean;
 let _quotaExhaustionOverride: QuotaExhaustionChecker | null = null;
 
 /** Test-only: inject the quota-exhaustion checker; pass null to restore default. */
-export function __setStickinessQuotaCheckerForTests(
-  checker: QuotaExhaustionChecker | null
-): void {
+export function __setStickinessQuotaCheckerForTests(checker: QuotaExhaustionChecker | null): void {
   _quotaExhaustionOverride = checker;
 }
 
@@ -337,6 +336,26 @@ function scopeMessageHash(messageHash: string, namespace?: string): string {
     .slice(0, 16);
 }
 
+/** Keep the HTTP fingerprint (system/tools included) separate from task affinity.
+ * Internal callers that only supply sessionId retain their explicit-ID contract.
+ */
+export function resolveTaskSessionId(relayOptions?: ComboRelayOptions | null): string | null {
+  return relayOptions?.sessionAffinityKey !== undefined
+    ? relayOptions.sessionAffinityKey
+    : (relayOptions?.sessionId ?? null);
+}
+
+function deriveStickinessKey(
+  messages: Array<{ role?: string; content?: unknown }> | null | undefined,
+  namespace?: string,
+  sessionId?: string | null
+): string | null {
+  const rawHash = sessionId?.trim()
+    ? createHash("sha256").update("session\0").update(sessionId).digest("hex").slice(0, 16)
+    : deriveMessageHash(messages);
+  return rawHash ? scopeMessageHash(rawHash, namespace) : null;
+}
+
 /** Evict expired entries and enforce the hard cap. */
 function evict(): void {
   const now = Date.now();
@@ -359,25 +378,39 @@ function evict(): void {
 }
 
 /** Record (or refresh) a sticky binding after a successful request. */
-export function recordStickyBinding(
-  messageHash: string,
-  connectionId: string,
-  namespace?: string
-): void {
+function recordTargetBinding(messageHash: string, target: StickyTarget, namespace?: string): void {
   const existing = stickyMap.get(messageHash);
   if (existing) {
-    existing.connectionId = connectionId;
+    existing.target = target;
     existing.lastUsedAt = Date.now();
     if (namespace) existing.namespace = namespace;
   } else {
     evict();
     stickyMap.set(messageHash, {
-      connectionId,
+      target,
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       ...(namespace ? { namespace } : {}),
     });
   }
+}
+
+/** Record the selected account in the canonical bounded stickiness store. */
+export function recordStickyBinding(
+  messageHash: string,
+  connectionId: string,
+  namespace?: string
+): void {
+  recordTargetBinding(messageHash, { kind: "connection", connectionId }, namespace);
+}
+
+/** Record the selected nested route without treating a route key as an account ID. */
+export function recordRuntimeUnitBinding(
+  messageHash: string,
+  executionKey: string,
+  namespace: string
+): void {
+  recordTargetBinding(messageHash, { kind: "runtime-unit", executionKey }, namespace);
 }
 
 /** Remove a binding (e.g. after the connection is confirmed unhealthy). */
@@ -411,7 +444,8 @@ export function clearStickyBindingsForCombo(namespace: string): void {
  * failure would drop a still-healthy pin.
  */
 export function peekStickyConnectionId(messageHash: string): string | null {
-  return stickyMap.get(messageHash)?.connectionId ?? null;
+  const target = stickyMap.get(messageHash)?.target;
+  return target?.kind === "connection" ? target.connectionId : null;
 }
 
 /** Reset the entire store (for testing). */
@@ -441,13 +475,47 @@ export function resolveDisableSessionStickiness(
 
 // ─── Core: apply stickiness to an ordered target list ────────────────────────
 
-export interface ApplyStickinessResult {
+export interface ApplyStickinessResult<Target extends ResolvedComboUnit = ResolvedComboTarget> {
   /** Reordered targets (sticky first when applicable). */
-  targets: ResolvedComboTarget[];
+  targets: Target[];
   /** The message hash derived from the request (null = no stickiness possible). */
   messageHash: string | null;
   /** Whether a sticky connection was successfully applied. */
   stuck: boolean;
+}
+
+/**
+ * Preserve the winning execute-mode route across turns. Child dispatch still owns
+ * account health, quota, compatibility and capacity checks, so a failed pinned
+ * route can fall through the configured alternatives and rebind on success.
+ */
+export function applyRuntimeUnitStickiness(
+  units: ResolvedComboUnit[],
+  messages: Array<{ role?: string; content?: unknown }> | null | undefined,
+  namespace: string,
+  sessionId?: string | null
+): ApplyStickinessResult<ResolvedComboUnit> {
+  const messageHash = deriveStickinessKey(messages, namespace, sessionId);
+  const result = { targets: units, messageHash, stuck: false };
+  if (!messageHash) return result;
+  const entry = stickyMap.get(messageHash);
+  if (!entry) return result;
+  if (entry.target.kind !== "runtime-unit" || Date.now() - entry.lastUsedAt > TTL_MS) {
+    clearStickyBinding(messageHash);
+    return result;
+  }
+  const executionKey = entry.target.executionKey;
+  const index = units.findIndex((unit) => unit.executionKey === executionKey);
+  if (index === -1) {
+    clearStickyBinding(messageHash);
+    return result;
+  }
+  entry.lastUsedAt = Date.now();
+  return {
+    targets: [units[index], ...units.slice(0, index), ...units.slice(index + 1)],
+    messageHash,
+    stuck: true,
+  };
 }
 
 /**
@@ -474,16 +542,16 @@ export interface ApplyStickinessResult {
 export async function applySessionStickiness(
   orderedTargets: ResolvedComboTarget[],
   messages: Array<{ role?: string; content?: unknown }> | null | undefined,
-  namespace?: string
+  namespace?: string,
+  sessionId?: string | null
 ): Promise<ApplyStickinessResult> {
   const noOp: ApplyStickinessResult = { targets: orderedTargets, messageHash: null, stuck: false };
 
   try {
     if (orderedTargets.length <= 1) return noOp;
 
-    const rawMessageHash = deriveMessageHash(messages);
-    if (!rawMessageHash) return noOp;
-    const messageHash = scopeMessageHash(rawMessageHash, namespace);
+    const messageHash = deriveStickinessKey(messages, namespace, sessionId);
+    if (!messageHash) return noOp;
 
     const existing = stickyMap.get(messageHash);
     if (!existing) return { targets: orderedTargets, messageHash, stuck: false };
@@ -493,12 +561,12 @@ export async function applySessionStickiness(
     if (namespace && existing.namespace !== namespace) existing.namespace = namespace;
 
     // Check TTL
-    if (Date.now() - existing.lastUsedAt > TTL_MS) {
+    if (existing.target.kind !== "connection" || Date.now() - existing.lastUsedAt > TTL_MS) {
       stickyMap.delete(messageHash);
       return { targets: orderedTargets, messageHash, stuck: false };
     }
 
-    const { connectionId } = existing;
+    const { connectionId } = existing.target;
 
     // Find the target that matches the sticky connection
     const stickyIdx = orderedTargets.findIndex((t) => t.connectionId === connectionId);

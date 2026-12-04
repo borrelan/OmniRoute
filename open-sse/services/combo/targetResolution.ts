@@ -82,6 +82,7 @@ import {
   applySessionStickiness,
   clearStickyBindingsForCombo,
   normalizeStickinessMessages,
+  resolveTaskSessionId,
   resolveDisableSessionStickiness,
   type ApplyStickinessResult,
 } from "./sessionStickiness.ts";
@@ -535,7 +536,8 @@ async function applyContinuityFilters(
         // #7270: normalize both wire shapes (.messages / Responses-API .input) so the
         // stickiness key is derivable on the /v1/responses surface, not just Chat Completions.
         normalizeStickinessMessages(body as { messages?: unknown; input?: unknown }),
-        combo.name
+        combo.name,
+        resolveTaskSessionId(relayOptions)
       );
   let orderedTargets = sticky.targets;
   if (!cacheStrategyAffinityApplied) {

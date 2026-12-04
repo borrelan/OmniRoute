@@ -1,0 +1,2 @@
+- **fix(routing):** Preserve task affinity across execute-mode nested pools, so a cloud task stays on its selected route when local capacity returns while new tasks retain local-first priority. Reuse explicit session identities across message-history changes and preserve fallback and capacity checks.
+- **fix(routing):** Hold round-robin concurrency slots through streaming response termination instead of releasing them when headers arrive, preserving cloud overflow while a local generation is still active.

@@ -97,6 +97,8 @@ export function modelAvailabilitySkipReason(
 
 export type ComboRelayOptions = {
   sessionId?: string | null;
+  /** Explicit client affinity; null selects first-user fallback instead of a fingerprint. */
+  sessionAffinityKey?: string | null;
   config?: Record<string, unknown> | null;
   bypassProviderQuotaPolicy?: boolean;
   /** Per-request X-OmniRoute-Mode value (auto-combo preset / mode-pack name) — #6024/#6025. */

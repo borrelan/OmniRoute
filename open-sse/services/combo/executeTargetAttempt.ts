@@ -1,3 +1,4 @@
+import { isLocalCoolingDisabled } from "../../config/providerRegistry.ts";
 /**
  * Retry loop for a combo target that already passed pre-dispatch gates.
  * Lift-as-is from combo.ts:1533–2616. Classify helpers live in
@@ -425,7 +426,17 @@ export async function executeTargetAttempt(opts: {
         state.requestScopedFailureSeen ||= qualityFailure.requestScoped;
         if (qualityFailure.requestScoped)
           state.requestScopedRejectedModelKeys?.add(requestScopedReplayKey(modelStr));
-        if (provider && rawModel && !qualityFailure.requestScoped) {
+        if (
+          provider &&
+          rawModel &&
+          !qualityFailure.requestScoped &&
+          !isLocalCoolingDisabled(
+            effectiveConnectionId
+              ? (await readConnectionForCooldownGate(effectiveConnectionId, true))
+                  ?.providerSpecificData
+              : null
+          )
+        ) {
           const mlSettings = resolveModelLockoutSettings(deps.settings);
           if (mlSettings.enabled && mlSettings.errorCodes.includes(qualityFailure.status)) {
             recordModelLockoutFailure(
@@ -880,6 +891,14 @@ export async function executeTargetAttempt(opts: {
       lockoutHintMs,
       lockoutHintVerified,
     } = targetFailure;
+    // Resolve policy from the actual selected connection, including unpinned targets
+    // whose identity is supplied by the native dispatch response. Never trust request body data.
+    const selectedConnection = targetWithConnection.connectionId
+      ? await readConnectionForCooldownGate(targetWithConnection.connectionId, true)
+      : null;
+    const localNoCooling =
+      selectedConnection?.provider === provider &&
+      isLocalCoolingDisabled(selectedConnection.providerSpecificData);
     // #6692: this connection was just classified as provider/connection-level
     // exhausted — if it's the currently sticky-bound one, release the pin now
     // rather than waiting for the next turn's lazy headroom/status recheck.
@@ -967,7 +986,13 @@ export async function executeTargetAttempt(opts: {
     // upstream 400s on the same GitHub models, all day). isModelLocked()
     // is checked before dispatch (see the pre-check above this loop), so
     // this lockout is honored on the next request.
-    if (result.status === 400 && isModelScoped400(errorText) && provider && rawModel) {
+    if (
+      !localNoCooling &&
+      result.status === 400 &&
+      isModelScoped400(errorText) &&
+      provider &&
+      rawModel
+    ) {
       lockModelIfPerModelQuota(
         provider,
         targetWithConnection.connectionId || "",
@@ -986,6 +1011,7 @@ export async function executeTargetAttempt(opts: {
     const sameProviderNext =
       typeof nextTarget?.provider === "string" && nextTarget.provider === provider;
     if (
+      !localNoCooling &&
       shouldRecordProviderBreakerFailure({
         isStreamReadinessFailure,
         isStreamEarlyEof,
@@ -1072,6 +1098,7 @@ export async function executeTargetAttempt(opts: {
       // call and extend the cooldown via exponential backoff.
       let lockoutRecorded = false;
       if (
+        !localNoCooling &&
         !protectedPriorityTarget &&
         provider &&
         rawModel &&
@@ -1165,7 +1192,13 @@ export async function executeTargetAttempt(opts: {
     if (i > 0) state.fallbackCount++;
     // Wire combo failures into the resilience dashboard (model-level lockout)
     // alongside the provider-level cooldown below — they govern different scopes.
-    if (provider && rawModel && !scopedFailure && !isConnectionScopedClaudeQuota) {
+    if (
+      !localNoCooling &&
+      provider &&
+      rawModel &&
+      !scopedFailure &&
+      !isConnectionScopedClaudeQuota
+    ) {
       const mlSettings = resolveModelLockoutSettings(deps.settings);
       if (mlSettings.enabled && mlSettings.errorCodes.includes(result.status)) {
         recordModelLockoutFailure(
@@ -1199,6 +1232,7 @@ export async function executeTargetAttempt(opts: {
     // the entire provider — sibling models may still succeed. Skip cooldown
     // recording for these providers on 500/429 errors so the next target can try.
     if (
+      !localNoCooling &&
       deps.resilienceSettings.providerCooldown.enabled &&
       provider &&
       provider !== "unknown" &&

@@ -151,6 +151,20 @@ export function isLocalProvider(baseUrl?: string | null): boolean {
   }
 }
 
+/** The operator-owned connection opt-out extends to temporary local routing state only.
+ * Callers must pass stored connection data, never request-supplied endpoint overrides.
+ * Authentication/credit terminal states remain the failure classifier's responsibility.
+ */
+export function isLocalCoolingDisabled(providerSpecificData: unknown): boolean {
+  if (!providerSpecificData || typeof providerSpecificData !== "object") return false;
+  const data = providerSpecificData as Record<string, unknown>;
+  return (
+    data.disableCooling === true &&
+    typeof data.baseUrl === "string" &&
+    isLocalProvider(data.baseUrl)
+  );
+}
+
 /** Set of provider IDs with passthroughModels enabled — 404s are model-specific, not account-level. */
 let _passthroughProviderIds: Set<string> | null = null;
 function ensurePassthroughProviderIds(): Set<string> {

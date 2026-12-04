@@ -1,0 +1,1 @@
+- **fix(resilience):** Honor the existing connection cooldown opt-out across local inference model locks, combo cooldowns and provider-breaker failure accounting while preserving terminal authentication and cloud policies.

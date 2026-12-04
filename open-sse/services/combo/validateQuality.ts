@@ -545,6 +545,12 @@ export async function validateResponseQuality(
             controller.close();
           }
         },
+        cancel(reason) {
+          // Forward cancellation to the quality-check tee branch. Otherwise
+          // discarding this replay leaves that branch open, retaining upstream
+          // data and preventing cancellation of the original response.
+          return readerToForward.cancel(reason);
+        },
       });
       return new Response(stream, {
         status: response.status,

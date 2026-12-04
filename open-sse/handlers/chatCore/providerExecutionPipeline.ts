@@ -1,3 +1,4 @@
+import { isLocalCoolingDisabled } from "../../config/providerRegistry.ts";
 import type { ChatCoreErrorResult, ProviderLegUsage } from "@/lib/skills/toolLoopTypes.ts";
 import type { getProviderCredentials } from "@/sse/services/auth.ts";
 import type { updateFromHeaders, updateFromResponseBody } from "../../services/rateLimitManager.ts";
@@ -359,13 +360,15 @@ export async function runProviderExecutionPipeline(
     // updateFromHeaders/updateFromResponseBody pair only runs on the streaming
     // leg — the non-streaming leg returns this pipeline's error outcome straight
     // to the caller, so without this the reservoir was never drained (#12945).
-    await recordUpstreamRateLimit(
-      state,
-      target.provider,
-      currentConnectionId(connection),
-      wire.currentModel,
-      attempt
-    );
+    if (!isLocalCoolingDisabled(connection.getCredentials().providerSpecificData)) {
+      await recordUpstreamRateLimit(
+        state,
+        target.provider,
+        currentConnectionId(connection),
+        wire.currentModel,
+        attempt
+      );
+    }
 
     const isolateProbe = await state.isolateProbeFailures();
     const canRotateAccount = policy.allowAccountRotation && !isolateProbe;

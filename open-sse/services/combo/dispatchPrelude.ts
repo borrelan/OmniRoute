@@ -47,6 +47,14 @@ import {
 } from "./rrState.ts";
 import { executeRuntimeUnitCombo } from "./runtimeUnits.ts";
 import {
+  applyRuntimeUnitStickiness,
+  clearStickyBindingsForCombo,
+  normalizeStickinessMessages,
+  resolveTaskSessionId,
+  recordRuntimeUnitBinding,
+  resolveDisableSessionStickiness,
+} from "./sessionStickiness.ts";
+import {
   releaseQualityClone,
   releaseRejectedQualityResponse,
   validateResponseQuality,
@@ -790,12 +798,23 @@ export async function tryRuntimeUnitDispatch(args: {
     stickyTargets: runtimeStickyTargets,
   } = ordering;
 
+  const disableSessionStickiness = resolveDisableSessionStickiness(config, settings);
+  if (disableSessionStickiness) clearStickyBindingsForCombo(combo.name);
+  const sticky = disableSessionStickiness
+    ? null
+    : applyRuntimeUnitStickiness(
+        runtimeUnits,
+        normalizeStickinessMessages(body),
+        combo.name,
+        resolveTaskSessionId(args.relayOptions)
+      );
+
   const execution = await executeRuntimeUnitCombo({
     body,
     combo,
-    strategy: unitExecutionStrategy,
+    strategy: sticky?.stuck ? "priority" : unitExecutionStrategy,
     effectiveComboStrategy: strategy,
-    units: runtimeUnits,
+    units: sticky?.targets ?? runtimeUnits,
     handleSingleModel: args.handleSingleModelWithTimeout,
     isModelAvailable: args.isModelAvailable,
     log,
@@ -808,6 +827,9 @@ export async function tryRuntimeUnitDispatch(args: {
     runCombo: args.runCombo,
     hiddenModelsByProvider: args.hiddenModelsByProvider,
   });
+  if (sticky?.messageHash && execution.response.ok && execution.unit && !args.signal?.aborted) {
+    recordRuntimeUnitBinding(sticky.messageHash, execution.unit.executionKey, combo.name);
+  }
   recordRuntimeUnitStickySuccess({
     strategy,
     combo,

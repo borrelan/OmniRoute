@@ -563,7 +563,8 @@ function twoRefCombo(name: string, strategy: string, config: Record<string, unkn
       { kind: "combo-ref", comboName: "leafA" },
       { kind: "combo-ref", comboName: "leafB" },
     ],
-    config: { nestedComboMode: "execute", ...config },
+    // These fixtures exercise strategy rotation; task affinity is tested explicitly below.
+    config: { nestedComboMode: "execute", disableSessionStickiness: true, ...config },
   };
 }
 
@@ -715,4 +716,50 @@ test("tryRuntimeUnitDispatch: round-robin sticky batch runs out and then rotates
   }
   assert.equal(served[0], served[1], "the sticky batch must re-serve the same unit");
   assert.notEqual(served[2], served[1], "once the batch is exhausted the rotation must move on");
+});
+
+test("nested task pin retains the cloud winner when local capacity returns", async () => {
+  const { clearAllStickyBindings } =
+    await import("../../open-sse/services/combo/sessionStickiness.ts");
+  clearAllStickyBindings();
+  const combo = twoRefCombo("nested-task-pin", "priority", {
+    disableSessionStickiness: false,
+    maxRetries: 0,
+  });
+  let localAvailable = false;
+  const calls: string[] = [];
+  const run = async (sessionId: string) => {
+    const ctx = setup(combo);
+    const result = await tryRuntimeUnitDispatch({
+      ...ctx,
+      strategy: "priority",
+      allCombos: [combo, LEAF_A, LEAF_B],
+      relayOptions: { sessionId },
+      handleSingleModel: async () => okResponse("unused"),
+      handleSingleModelWithTimeout: async () => okResponse("unused"),
+      isModelAvailable: async () => true,
+      runCombo: async ({ combo: child }) => {
+        calls.push(child.name);
+        if (child.name === "leafA" && !localAvailable) {
+          return new Response("unavailable", { status: 503 });
+        }
+        return okResponse(child.name);
+      },
+    });
+    assert.equal(result?.status, 200);
+    await result?.body?.cancel();
+  };
+  try {
+    await run("task-started-on-cloud");
+    assert.deepEqual(calls, ["leafA", "leafB"]);
+    localAvailable = true;
+    calls.length = 0;
+    await run("task-started-on-cloud");
+    assert.deepEqual(calls, ["leafB"], "the existing task keeps its cloud model");
+    calls.length = 0;
+    await run("new-task-with-identical-prompt");
+    assert.deepEqual(calls, ["leafA"], "a new task still prefers local");
+  } finally {
+    clearAllStickyBindings();
+  }
 });
