@@ -6430,6 +6430,10 @@ async function handleChatCoreInner({
       clientResponseFormat,
       echoModel,
       responseHeaders,
+      upstreamBaseUrl:
+        typeof credentials?.providerSpecificData?.baseUrl === "string"
+          ? credentials.providerSpecificData.baseUrl
+          : undefined,
       // Same adaptive budget the pre-handoff readiness gate above just used —
       // reasoning models that legitimately take a while to say anything keep
       // that same patience for their first REAL content, not just their first

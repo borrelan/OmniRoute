@@ -96,6 +96,51 @@ test("baseline (no pii, no progress, no echo) → only heartbeat in the chain", 
   assert.deepEqual(log, ["heartbeat"]);
 });
 
+for (const upstreamBaseUrl of [
+  "http://127.0.0.1:8095/v1",
+  "http://192.168.1.88:8080/v1",
+  "http://[::1]:8001/v1",
+]) {
+  test(`local stream has no fixed lifetime cap: ${upstreamBaseUrl}`, () => {
+    let observed: PipeWithDisconnectParameters[3];
+    const { deps } = makeDeps({
+      pipeWithDisconnect: (...args: PipeWithDisconnectParameters) => {
+        observed = args[3];
+        return fakeStream("provider", []);
+      },
+    });
+    assembleStreamingPipeline(baseArgs({ upstreamBaseUrl, contentStallTimeoutMs: 400 }), deps);
+    assert.equal(observed?.activeTimeoutMs, 0);
+    assert.equal(observed?.contentStallTimeoutMs, 400);
+    assert.equal(observed?.stallTimeoutMs, undefined);
+  });
+}
+
+for (const upstreamBaseUrl of [
+  undefined,
+  "https://api.example.com/v1",
+  "http://127.0.0.1.evil.example/v1",
+  "not-a-url",
+]) {
+  test(`cloud or unknown connection keeps the default lifetime cap: ${upstreamBaseUrl}`, () => {
+    let observed: PipeWithDisconnectParameters[3];
+    const { deps } = makeDeps({
+      pipeWithDisconnect: (...args: PipeWithDisconnectParameters) => {
+        observed = args[3];
+        return fakeStream("provider", []);
+      },
+    });
+    assembleStreamingPipeline(
+      baseArgs({
+        upstreamBaseUrl,
+        clientRawRequestHeaders: { "x-upstream-base-url": "http://127.0.0.1/v1" },
+      }),
+      deps
+    );
+    assert.equal(observed?.activeTimeoutMs, undefined);
+  });
+}
+
 test("feature-flag PII → pii-flag transform applied before heartbeat", () => {
   const { deps, log } = makeDeps({ isFeatureFlagEnabled: () => true });
   assembleStreamingPipeline(baseArgs(), deps);
