@@ -92,11 +92,7 @@ export async function findListeningPids(port, deps = {}) {
   } catch (err) {
     // POSIX lsof exits 1 with empty output when there are simply no matches.
     // That is the normal "port is free" result, not a discovery failure.
-    if (
-      platform !== "win32" &&
-      err?.code === 1 &&
-      !String(err?.stdout ?? "").trim()
-    ) {
+    if (platform !== "win32" && err?.code === 1 && !String(err?.stdout ?? "").trim()) {
       return [];
     }
     // Tool missing (ENOENT) or genuinely unusable: "no listener" cannot be
@@ -114,14 +110,18 @@ export async function findListeningPids(port, deps = {}) {
 // actually observe (#14518 keeps the false-"busy" failure mode the worse one).
 export async function probePortFree(port, deps = {}) {
   const net = deps.net || (await import("node:net"));
+  let successfulBind = false;
+  let inconclusive = false;
   const bindable = (host) =>
     new Promise((resolve) => {
       const probe = net.createServer();
       probe.once("error", (err) => {
         probe.close();
+        if (err.code !== "EADDRINUSE" && err.code !== "EADDRNOTAVAIL") inconclusive = true;
         resolve(err.code !== "EADDRINUSE");
       });
       probe.listen({ port, host }, () => {
+        successfulBind = true;
         probe.close(() => resolve(true));
       });
     });
@@ -132,7 +132,9 @@ export async function probePortFree(port, deps = {}) {
   for (const host of [undefined, "0.0.0.0", "127.0.0.1", "::1"]) {
     if (!(await bindable(host))) return false;
   }
-  return true;
+  // Startup may skip process inventory only after an actual successful bind
+  // with no inconclusive errors. Other callers retain the legacy fallback.
+  return deps.requireBindSuccess ? successfulBind && !inconclusive : true;
 }
 
 function parseNetstatListeningPids(stdout, port) {

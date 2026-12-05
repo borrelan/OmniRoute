@@ -346,7 +346,7 @@ export async function resolveServeBusyPids(port, deps = {}) {
   const probe = deps.probePortFree ?? probePortFree;
   // A free port needs no process inventory. lsof can block on unrelated NFS
   // mounts before the server even starts; the native bind probe is authoritative.
-  if (await probe(port)) return [];
+  if (await probe(port, { requireBindSuccess: true })) return [];
   // findListeningPids() returning null means the discovery tool itself is
   // missing or unusable (Termux, slim containers, #14518) — fall back to a
   // bind probe so the guard still answers before spawning the doomed child.

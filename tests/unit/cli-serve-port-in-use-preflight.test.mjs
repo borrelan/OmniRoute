@@ -254,6 +254,27 @@ test("serve preflight retains owner reporting and rejection for an occupied port
   );
 });
 
+test("serve preflight retains discovery after an inconclusive bind error", async () => {
+  const { resolveServeBusyPids } = await import("../../bin/cli/commands/serve.mjs");
+  const { probePortFree } = await import("../../bin/cli/utils/pid.mjs");
+  const inaccessible = netWithHeldHost("127.0.0.1", "EACCES");
+  let inventories = 0;
+  const pids = await resolveServeBusyPids(20128, {
+    probePortFree: (port, options) => probePortFree(port, { ...options, net: inaccessible }),
+    findListeningPids: async () => {
+      inventories++;
+      return [4242];
+    },
+  });
+  assert.deepEqual(pids, [4242]);
+  assert.equal(inventories, 1);
+  assert.equal(
+    await probePortFree(20128, { net: inaccessible }),
+    true,
+    "legacy inconclusive fallback stays unchanged for existing callers"
+  );
+});
+
 test("serve preflight rejects a busy port even without any discovery tool (end-to-end for #14518)", async () => {
   const { probePortFree, findListeningPids } = await import("../../bin/cli/utils/pid.mjs");
   const server = net.createServer();
