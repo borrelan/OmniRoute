@@ -222,6 +222,38 @@ test("serve preflight treats a free port as no listeners when pid discovery retu
   assert.deepEqual(busyPids, []);
 });
 
+test("serve preflight skips filesystem PID inventory when the bind probe proves the port free", async () => {
+  const { resolveServeBusyPids } = await import("../../bin/cli/commands/serve.mjs");
+  let inventories = 0;
+  const pids = await resolveServeBusyPids(20128, {
+    probePortFree: async () => true,
+    findListeningPids: async () => {
+      inventories++;
+      throw new Error("filesystem inventory must not run for a free port");
+    },
+  });
+  assert.deepEqual(pids, []);
+  assert.equal(inventories, 0);
+});
+
+test("serve preflight retains owner reporting and rejection for an occupied port", async () => {
+  const { resolveServeBusyPids } = await import("../../bin/cli/commands/serve.mjs");
+  assert.deepEqual(
+    await resolveServeBusyPids(20128, {
+      probePortFree: async () => false,
+      findListeningPids: async () => [4242],
+    }),
+    [4242]
+  );
+  assert.deepEqual(
+    await resolveServeBusyPids(20128, {
+      probePortFree: async () => false,
+      findListeningPids: async () => null,
+    }),
+    [null]
+  );
+});
+
 test("serve preflight rejects a busy port even without any discovery tool (end-to-end for #14518)", async () => {
   const { probePortFree, findListeningPids } = await import("../../bin/cli/utils/pid.mjs");
   const server = net.createServer();
