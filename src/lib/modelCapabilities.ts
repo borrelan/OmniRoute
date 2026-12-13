@@ -137,6 +137,8 @@ export interface ResolvedModelCapabilities {
   structuredOutput: boolean | null;
   temperature: boolean | null;
   contextWindow: number | null;
+  /** The effective window came from an explicit persisted per-model context override. */
+  contextWindowOverride: boolean;
   maxInputTokens: number | null;
   maxOutputTokens: number | null;
   defaultThinkingBudget: number;
@@ -947,6 +949,10 @@ export function getResolvedModelCapabilities(
     structuredOutput: synced?.structured_output ?? null,
     temperature: synced?.temperature ?? null,
     contextWindow,
+    contextWindowOverride:
+      persistedContextWindow !== null &&
+      Number.isInteger(persistedContextWindow) &&
+      persistedContextWindow > 0,
     maxInputTokens: (() => {
       // Input cap is input-only. An explicit `max_input_tokens` override wins;
       // otherwise fall back to the existing per-source input limits, then to the

@@ -66,6 +66,7 @@ import { hasEligibleConnectionForModel } from "@/domain/connectionModelRules";
 import {
   INTERNAL_PROXY_ERROR,
   getCanonicalModelMetadata,
+  hasKnownModelContextSource,
   getCatalogDiagnosticsHeaders,
   type CatalogEnrichmentSnapshot,
 } from "@/lib/modelMetadataRegistry";
@@ -649,13 +650,14 @@ async function buildUnifiedModelsResponseCore(
               getRegistryModelThinkingEfforts(providerId, modelId),
               getRegistryThinkingEfforts(providerId, modelId)
             );
-      if (
-        connectionEfforts === undefined &&
-        !source.providerRegistry &&
-        !source.staticSpec &&
-        !source.syncedCapability &&
-        !source.reasoningEffortsOverride
-      ) {
+      const hasCapabilityMetadata =
+        // Empty tiers constrain effort fallback; they do not prove capabilities.
+        (connectionEfforts !== undefined && connectionEfforts.length > 0) ||
+        source.providerRegistry ||
+        source.staticSpec ||
+        source.syncedCapability ||
+        source.reasoningEffortsOverride;
+      if (!hasCapabilityMetadata && !hasKnownModelContextSource(source)) {
         return null;
       }
 
@@ -673,6 +675,14 @@ async function buildUnifiedModelsResponseCore(
       const maxInputTokens = isPositiveFiniteNumber(canonical.limits.maxInputTokens)
         ? canonical.limits.maxInputTokens
         : contextLength;
+      // A context declaration admits these limits, not heuristic capabilities.
+      if (!hasCapabilityMetadata) {
+        return {
+          ...(contextLength ? { contextLength } : {}),
+          ...(maxInputTokens ? { maxInputTokens } : {}),
+          capabilities: {},
+        };
+      }
       const maxOutputTokens = isPositiveFiniteNumber(synced?.limit_output)
         ? synced.limit_output
         : isPositiveFiniteNumber(spec?.maxOutputTokens)

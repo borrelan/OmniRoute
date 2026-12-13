@@ -4,13 +4,13 @@
  * Computes the effective context_window for a combo from canonical model
  * metadata, which already applies persisted overrides and source precedence.
  *
- * Only models that are registered in at least one data source (provider registry,
- * static specs, or synced capabilities) contribute to the result — matching the
- * catalog's `minKnownNumber` semantics that excludes unsourced models.
+ * Only models with canonical source evidence or an explicit persisted context
+ * override contribute — matching the catalog's `minKnownNumber` semantics
+ * that excludes unsourced defaults.
  */
 
 import { resolveNestedComboTargets } from "@omniroute/open-sse/services/combo";
-import { getCanonicalModelMetadata } from "@/lib/modelMetadataRegistry";
+import { getCanonicalModelMetadata, hasKnownModelContextSource } from "@/lib/modelMetadataRegistry";
 import { getSourcedTokenLimit } from "@omniroute/open-sse/services/contextManager";
 import { buildAliasMaps, getComboTargetModelId } from "@/app/api/v1/models/catalogProviderMaps";
 
@@ -78,10 +78,8 @@ export function computeComboContextLength(
     const resolvedTarget = getComboTargetModelId(aliasMaps, target);
     if (!resolvedTarget) continue;
 
-    // 3b. Source check — only count models that exist in at least one
-    //     known data source (provider registry, static spec, synced capability).
-    //     This matches the catalog's filter that excludes unregistered models
-    //     from combo calculations.
+    // 3b. Share the catalog's source admission, including explicit persisted
+    //     context overrides without admitting generic defaults.
     const canonicalMeta = getCanonicalModelMetadata({
       provider: resolvedTarget.providerId,
       model: resolvedTarget.modelId,
@@ -89,7 +87,7 @@ export function computeComboContextLength(
     if (!canonicalMeta) continue;
 
     const source = canonicalMeta.metadata?.source;
-    if (!source?.providerRegistry && !source?.staticSpec && !source?.syncedCapability) {
+    if (!hasKnownModelContextSource(source)) {
       continue;
     }
 

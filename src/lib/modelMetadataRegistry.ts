@@ -91,6 +91,7 @@ export interface CanonicalModelMetadata {
       providerRegistry: boolean;
       staticSpec: boolean;
       syncedCapability: boolean;
+      contextWindowOverride: boolean;
       reasoningEffortsOverride: boolean;
     };
   };
@@ -99,6 +100,18 @@ export interface CanonicalModelMetadata {
     output: string[];
     interleavedField: string | null;
   };
+}
+
+/** Known context evidence; generic defaults and capability heuristics are not sources. */
+export function hasKnownModelContextSource(
+  source: CanonicalModelMetadata["metadata"]["source"] | null | undefined
+): boolean {
+  return Boolean(
+    source?.providerRegistry ||
+    source?.staticSpec ||
+    source?.syncedCapability ||
+    source?.contextWindowOverride
+  );
 }
 
 export interface ResolvedAliasLookup {
@@ -283,6 +296,7 @@ export function getCanonicalModelMetadata(input: {
         providerRegistry: Boolean(registryModel),
         staticSpec: Boolean(staticSpec),
         syncedCapability: Boolean(syncedCapability),
+        contextWindowOverride: resolved.contextWindowOverride,
         reasoningEffortsOverride: resolved.reasoningEffortsOverride,
       },
     },

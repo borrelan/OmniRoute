@@ -11,6 +11,10 @@ const core = await import("../../src/lib/db/core.ts");
 const modelsDb = await import("../../src/lib/db/models.ts");
 const modelsDevSync = await import("../../src/lib/modelsDevSync.ts");
 const registry = await import("../../src/lib/modelMetadataRegistry.ts");
+const modelCapabilities = await import("../../src/lib/modelCapabilities.ts");
+const contextOverrides = await import("../../src/lib/db/modelContextOverrides.ts");
+const { createModelCapabilityResolutionSnapshot } =
+  await import("../../src/lib/modelCapabilityResolutionSnapshot.ts");
 
 async function resetStorage() {
   core.resetDbInstance();
@@ -64,6 +68,63 @@ test("canonical model metadata merges static and synced capabilities into one re
   assert.deepEqual(metadata.modalities.input, ["text", "image"]);
   assert.equal(metadata.metadata.family, "gpt-4");
   assert.equal(metadata.metadata.source.syncedCapability, true);
+});
+
+test("context override provenance follows the effective resolver and snapshot without sourcing unknown defaults", () => {
+  const input = { provider: "openai", model: "metadata-context-only-fixture" };
+  const unknown = registry.getCanonicalModelMetadata(input);
+  assert.ok(unknown);
+  assert.equal(unknown.metadata.source.contextWindowOverride, false);
+  assert.equal(registry.hasKnownModelContextSource(unknown.metadata.source), false);
+
+  assert.equal(
+    contextOverrides.setModelContextOverride(input.provider, input.model, 500000, "manual"),
+    true
+  );
+  const snapshot = createModelCapabilityResolutionSnapshot();
+  const resolved = modelCapabilities.getResolvedModelCapabilities(input);
+  assert.equal(resolved.contextWindow, 500000);
+  assert.equal(resolved.contextWindowOverride, true);
+  assert.equal(
+    modelCapabilities.getResolvedModelCapabilities(input, { persistedOverrides: false })
+      .contextWindowOverride,
+    false
+  );
+  for (const metadata of [
+    registry.getCanonicalModelMetadata(input),
+    registry.getCanonicalModelMetadata({ ...input, snapshot }),
+  ]) {
+    assert.ok(metadata);
+    assert.equal(metadata.limits.contextWindow, 500000);
+    assert.equal(metadata.metadata.source.contextWindowOverride, true);
+    assert.equal(registry.hasKnownModelContextSource(metadata.metadata.source), true);
+    assert.equal(metadata.metadata.source.providerRegistry, false);
+    assert.equal(metadata.metadata.source.staticSpec, false);
+    assert.equal(metadata.metadata.source.syncedCapability, false);
+  }
+  contextOverrides.removeModelContextOverride(input.provider, input.model);
+  const removed = registry.getCanonicalModelMetadata(input);
+  assert.ok(removed);
+  assert.equal(removed.metadata.source.contextWindowOverride, false);
+  assert.equal(registry.hasKnownModelContextSource(removed.metadata.source), false);
+  // A build-local snapshot keeps its coherent pre-removal view; new on-demand reads do not.
+  assert.equal(
+    registry.getCanonicalModelMetadata({ ...input, snapshot })?.metadata.source
+      .contextWindowOverride,
+    true
+  );
+  for (const invalid of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const metadata = registry.getCanonicalModelMetadata({
+      ...input,
+      snapshot: {
+        ...snapshot,
+        contextOverrides: new Map([[input.provider, new Map([[input.model, invalid]])]]),
+      },
+    });
+    assert.ok(metadata);
+    assert.equal(metadata.metadata.source.contextWindowOverride, false);
+    assert.equal(registry.hasKnownModelContextSource(metadata.metadata.source), false);
+  }
 });
 
 test("resolveModelAliasLookup returns stored alias resolution with metadata", async () => {

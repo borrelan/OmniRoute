@@ -1,0 +1,1 @@
+- **fix(catalog):** Include persisted per-model context limits in combo context minima and public model metadata without promoting unknown defaults or guessed capabilities.
